@@ -67,6 +67,7 @@ import import_teams
 import information_participants
 import journal_app
 import modeles
+import notes_reunion
 import passe_conservation
 import perf_profile
 import recuperation_enregistrements as recup_mod
@@ -315,7 +316,7 @@ _history_list_frame: tk.Frame | None   = None
 # Notes manuelles en cours d'enregistrement (mini-fenêtre flottante)
 _notes_win:         tk.Toplevel | None = None
 _notes_text:        tk.Text | None     = None
-_notes_timer_lbl:   tk.Label | None    = None
+_notes_titre_lbl:   tk.Label | None    = None
 _notes_pinned:      bool               = True
 
 # Fin de réunion imminente
@@ -2135,56 +2136,61 @@ def _notes_insert_timestamp():
 
 
 def _show_notes_window():
-    """Affiche (ou crée) la mini-fenêtre de prise de notes."""
-    global _notes_win, _notes_text, _notes_timer_lbl, _notes_pinned
+    """Affiche (ou crée) la fenêtre de prise de notes, façon bloc-notes.
+
+    Elle porte le titre de la réunion et ne mentionne jamais l'enregistrement."""
+    global _notes_win, _notes_text, _notes_titre_lbl, _notes_pinned
     if not _root:
         return
 
     if _notes_win is not None and _notes_win.winfo_exists():
+        _maj_titre_notes()
         _notes_win.deiconify()
         _notes_win.lift()
         return
 
-    S_BASE = "#111125"
-    S_CARD = "#1e1e32"
-    S_HIGH = "#28283d"
-    FG     = "#e2e0fc"
-    FG3    = "#ab8985"
-    RED    = "#dc3232"
+    # Palette claire du Bloc-notes Windows
+    PAPIER  = "#ffffff"
+    BARRE   = "#f3f3f3"
+    BORD    = "#e0e0e0"
+    ENCRE   = "#1a1a1a"
+    ENCRE2  = "#5f5f5f"
+    SURVOL  = "#e5e5e5"
+    SELECT  = "#cce4f7"
 
     _notes_pinned = True
     win = tk.Toplevel(_root)
     _notes_win = win
-    win.title("MeetNote — Notes")
-    win.configure(bg=S_BASE)
+    win.configure(bg=BARRE)
     win.attributes("-topmost", True)
-    win.geometry("340x300")
+    win.geometry("380x340")
     # Coin bas-droit de l'écran
     try:
         sw = win.winfo_screenwidth()
         sh = win.winfo_screenheight()
-        win.geometry(f"340x300+{sw - 360}+{sh - 380}")
+        win.geometry(f"380x340+{sw - 400}+{sh - 420}")
     except Exception:
         pass
     win.protocol("WM_DELETE_WINDOW", lambda: win.withdraw())
 
-    # En-tête : titre + compteur REC
-    hdr = tk.Frame(win, bg=S_CARD)
+    # En-tête : titre de la réunion
+    hdr = tk.Frame(win, bg=BARRE)
     hdr.pack(fill="x")
-    tk.Label(hdr, text="📝 Notes", font=("Segoe UI", 10, "bold"),
-             bg=S_CARD, fg=FG).pack(side="left", padx=8, pady=6)
-    _notes_timer_lbl = tk.Label(hdr, text=f"● REC {_rec_elapsed_str()}",
-                                font=("Segoe UI", 9), bg=S_CARD, fg=RED)
-    _notes_timer_lbl.pack(side="right", padx=8)
+    _notes_titre_lbl = tk.Label(hdr, font=("Segoe UI", 11, "bold"), bg=BARRE,
+                                fg=ENCRE, anchor="w", justify="left",
+                                wraplength=350)
+    _notes_titre_lbl.pack(fill="x", padx=10, pady=(8, 6))
+    tk.Frame(win, bg=BORD, height=1).pack(fill="x")
 
-    # Zone de saisie
-    txt_frame = tk.Frame(win, bg=S_BASE)
-    txt_frame.pack(fill="both", expand=True, padx=6, pady=6)
-    _notes_text = tk.Text(txt_frame, bg=S_HIGH, fg=FG, font=("Segoe UI", 10),
-                          relief="flat", bd=0, wrap="word", insertbackground=FG,
-                          undo=True)
-    sb = tk.Scrollbar(txt_frame, command=_notes_text.yview,
-                      bg=S_BASE, troughcolor=S_BASE)
+    # Zone de saisie : page blanche, police à chasse fixe comme le Bloc-notes
+    txt_frame = tk.Frame(win, bg=PAPIER)
+    txt_frame.pack(fill="both", expand=True)
+    _notes_text = tk.Text(txt_frame, bg=PAPIER, fg=ENCRE, font=("Consolas", 11),
+                          relief="flat", bd=0, wrap="word", insertbackground=ENCRE,
+                          selectbackground=SELECT, selectforeground=ENCRE,
+                          padx=8, pady=6, undo=True,
+                          height=1)  # hauteur minimale : laisse la place à la barre
+    sb = tk.Scrollbar(txt_frame, command=_notes_text.yview)
     _notes_text.config(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y")
     _notes_text.pack(side="left", fill="both", expand=True)
@@ -2197,16 +2203,17 @@ def _show_notes_window():
     _notes_text.bind("<Return>", _on_return)
 
     # Barre de boutons
-    bar = tk.Frame(win, bg=S_CARD)
+    tk.Frame(win, bg=BORD, height=1).pack(fill="x")
+    bar = tk.Frame(win, bg=BARRE)
     bar.pack(fill="x")
-    tk.Button(bar, text="⏱ Timestamp", font=("Segoe UI", 9),
-              bg=S_CARD, fg=FG3, activebackground=S_HIGH, activeforeground=FG,
-              relief="flat", bd=0, padx=8, pady=5, cursor="hand2",
-              command=_notes_insert_timestamp).pack(side="left", padx=4, pady=4)
+    tk.Button(bar, text="⏱ Horodatage", font=("Segoe UI", 9),
+              bg=BARRE, fg=ENCRE2, activebackground=SURVOL, activeforeground=ENCRE,
+              relief="flat", bd=0, padx=8, pady=4, cursor="hand2",
+              command=_notes_insert_timestamp).pack(side="left", padx=4, pady=3)
 
     pin_btn = tk.Button(bar, text="📌 Épinglé", font=("Segoe UI", 9),
-                        bg=S_CARD, fg=FG3, activebackground=S_HIGH,
-                        activeforeground=FG, relief="flat", bd=0, padx=8, pady=5,
+                        bg=BARRE, fg=ENCRE2, activebackground=SURVOL,
+                        activeforeground=ENCRE, relief="flat", bd=0, padx=8, pady=4,
                         cursor="hand2")
 
     def _toggle_pin():
@@ -2215,31 +2222,25 @@ def _show_notes_window():
         win.attributes("-topmost", _notes_pinned)
         pin_btn.config(text="📌 Épinglé" if _notes_pinned else "📌 Libre")
     pin_btn.config(command=_toggle_pin)
-    pin_btn.pack(side="right", padx=4, pady=4)
+    pin_btn.pack(side="right", padx=4, pady=3)
 
     # Préfixe la première ligne avec un timestamp pour amorcer
     _notes_text.insert("1.0", f"[{_rec_elapsed_str()}] ")
 
-    _update_notes_timer()
+    # Le nom de la réunion peut arriver après l'ouverture (agenda rechargé, saisie)
+    if _meeting_name_var is not None:
+        _meeting_name_var.trace_add("write", lambda *_: _maj_titre_notes())
+    _maj_titre_notes()
 
 
-def _update_notes_timer():
-    """Rafraîchit le compteur REC de la fenêtre de notes chaque seconde."""
+def _maj_titre_notes():
+    """Reporte le nom de la réunion dans l'en-tête et la barre de titre des notes."""
     if (_notes_win is None or not _notes_win.winfo_exists()
-            or _notes_timer_lbl is None):
+            or _notes_titre_lbl is None):
         return
-    if _recording:
-        try:
-            _notes_timer_lbl.config(text=f"● REC {_rec_elapsed_str()}")
-        except Exception:
-            return
-        if _root:
-            _root.after(1000, _update_notes_timer)
-    else:
-        try:
-            _notes_timer_lbl.config(text="⏹ Terminé")
-        except Exception:
-            pass
+    nom = _meeting_name_var.get() if _meeting_name_var else ""
+    _notes_titre_lbl.config(text=notes_reunion.titre_reunion(nom))
+    _notes_win.title(notes_reunion.titre_fenetre(nom))
 
 
 def _start_notes_session():
@@ -2252,7 +2253,7 @@ def _start_notes_session():
             _notes_win.lift()
         except Exception:
             pass
-        _update_notes_timer()
+        _maj_titre_notes()
     else:
         _show_notes_window()
 
