@@ -55,6 +55,7 @@ import traceback
 import assistant_fenetre
 import calendar_digest
 import chemin_transcript
+import coffre
 import config
 import conversion_audio
 import corbeille
@@ -354,6 +355,7 @@ class _Job:
     status_audio:      str = "done"    # done
     status_transcript: str = "queued"  # queued / running / done / error
     status_notion:     str = "pending" # pending / running / done / error / skipped
+    status_coffre:     str = "pending" # pending / running / done / error / skipped
     # Résultats
     transcript:         str = ""
     whisper_transcript: str = ""   # Transcription Whisper brute (avant concat Teams)
@@ -361,6 +363,7 @@ class _Job:
     notes:           str = ""   # Notes manuelles prises pendant l'enregistrement
     transcript_path: str = ""
     notion_url:      str = ""
+    coffre_path:     str = ""   # note déposée dans le coffre
     error_msg:       str = ""
     attachments:     list = dataclasses.field(default_factory=list)  # chemins fichiers joints (mails)
     # Traçabilité (chaînes ISO, "" = jamais renseigné)
@@ -378,6 +381,14 @@ _current_job: "_Job | None" = None          # job actuellement traité par le wo
 # reste libre pour les autres), remis en tête dès que le modèle est complet.
 # Protégé par _queue_lock.
 _jobs_attente_modele  = []
+# Ids des jobs dont l'envoi vers Notion est en cours (protégé par _queue_lock).
+_envois_notion        = set()
+# Ids des jobs dont un dépôt demandé par bouton est en vol (protégé par _queue_lock).
+_depots_coffre        = set()
+# pystray détruit l'ancienne icône à chaque affectation : deux fils à la fois lèvent.
+_verrou_icone         = threading.Lock()
+# Sérialise les dépôts dans le coffre (worker et bouton de l'historique).
+_verrou_coffre        = threading.Lock()
 
 # Tous les jobs chargés (en mémoire, pour l'historique)
 _all_jobs: list[_Job] = []
@@ -1475,7 +1486,39 @@ def _do_step_transcribe(job: _Job) -> bool:
             except OSError: pass
 
 
-def _do_step_notion(job: _Job) -> bool:
+def _do_step_notion(job: _Job, renvoi: bool = False) -> bool:
+    """Seul point de passage des envois vers Notion.
+
+    Un job qui a déjà une page n'est renvoyé que sur demande explicite (`renvoi`),
+    et un même job n'a jamais deux envois simultanés (double clic, clic pendant
+    l'envoi du worker) : sinon Notion reçoit des pages en double.
+    """
+    with _queue_lock:
+        en_cours = job.id in _envois_notion
+        _envois_notion.add(job.id)
+    if en_cours:
+        # Journal, pas barre d'état : `_refresh_ui` l'effacerait aussitôt.
+        _log_error(f"[{job.id}] Envoi vers Notion déjà en cours.")
+        return False
+    try:
+        if job.notion_url and not renvoi:
+            _noter_page_existante(job)
+            return True
+        job.output_mode = "notion"  # seulement une fois le garde franchi
+        return _envoyer_vers_notion(job)
+    finally:
+        with _queue_lock:
+            _envois_notion.discard(job.id)
+
+
+def _noter_page_existante(job: _Job):
+    """N'envoie rien : le statut dit déjà si le texte actuel est dans la page."""
+    if job.status_notion != "done":
+        _log_error(f"[{job.id}] Page Notion déjà créée : texte non renvoyé "
+                   "(« ↺ Re-push Notion » pour le renvoyer).")
+
+
+def _envoyer_vers_notion(job: _Job) -> bool:
     """Pousse vers Notion. Met à jour job.notion_url + job.status_notion."""
     job.status_notion = "running"
     hist_mod.update(job)
@@ -1513,16 +1556,103 @@ def _do_step_notion(job: _Job) -> bool:
         return False
 
 
+# ─── Dépôt dans le coffre ────────────────────────────────────────────────────
+_PREFIXE_ERREUR_COFFRE = "Coffre : "
+_SEPARATEUR_ERREURS = " | "
+
+
+def _sans_erreur_coffre(message: str) -> str:
+    """Le reste du message (Notion…) ; la partie coffre est toujours placée en fin."""
+    reste = message.partition(_PREFIXE_ERREUR_COFFRE)[0]
+    return reste.removesuffix(_SEPARATEUR_ERREURS)
+
+
+def _do_step_coffre(job: _Job, relance: bool = False) -> bool:
+    """Dépose la transcription dans le coffre, en plus de Notion. Ne lève jamais.
+
+    Un job déjà déposé n'est repris que sur demande (`relance`) : la note du coffre
+    ne se modifie pas, et une note purgée ou retirée ne doit pas revenir seule.
+    """
+    try:
+        with _verrou_coffre:
+            _deposer_dans_coffre(job, relance)
+        return True
+    except Exception as e:  # le coffre ne doit jamais bloquer l'envoi vers Notion
+        _noter_echec_coffre(job, e)
+        return False
+    finally:
+        _historiser_coffre(job)
+
+
+def _coffre_concerne(job: _Job, dossier: str) -> bool:
+    """Un coffre est configuré et ce type de job y a sa place."""
+    return bool(dossier) and job.meeting_type not in coffre.TYPES_HORS_COFFRE
+
+
+def _deposer_dans_coffre(job: _Job, relance: bool):
+    """Met à jour job.status_coffre et job.coffre_path ; lève en cas d'échec."""
+    if job.status_coffre == "done" and not relance:
+        return
+    dossier = user_config.get("coffre_dir", "")
+    if not _coffre_concerne(job, dossier):
+        job.status_coffre = "skipped"
+        job.error_msg = _sans_erreur_coffre(job.error_msg)
+        return
+    # Avant `deja_depose` : un coffre inaccessible est une erreur, même en relance.
+    motif = coffre.motif_refus(dossier)
+    if motif:
+        raise coffre.CoffreIndisponible(motif)
+    if not coffre.deja_depose(dossier, job.coffre_path):
+        job.status_coffre = "running"
+        job.coffre_path = _ecrire_note_coffre(job, dossier)
+    job.status_coffre = "done"
+    job.error_msg = _sans_erreur_coffre(job.error_msg)
+
+
+def _ecrire_note_coffre(job: _Job, dossier: str) -> str:
+    """Crée la note du job dans le coffre et rend son chemin."""
+    titre = coffre.titre_sans_date(job.meeting_name, job.start_time)
+    source = (coffre.SOURCE_TEAMS if job.model_name == import_teams.MODELE_TEAMS
+              else coffre.SOURCE_PC)
+    contenu = coffre.rendre(titre, job.start_time, job.duration_min, source,
+                            _texte_transcript(job), job.notes)
+    return coffre.deposer(dossier, titre, job.start_time, contenu)
+
+
+def _noter_echec_coffre(job: _Job, erreur: Exception):
+    """Marque l'échec sur le job et au journal, sans titre ni contenu."""
+    if isinstance(erreur, coffre.CoffreIndisponible):
+        motif = str(erreur)
+    else:
+        # Le message complet d'une OSError cite le nom de la note, donc le titre.
+        motif = getattr(erreur, "strerror", None) or type(erreur).__name__
+    job.status_coffre = "error"
+    echec = f"{_PREFIXE_ERREUR_COFFRE}{motif}"
+    autre = _sans_erreur_coffre(job.error_msg)
+    job.error_msg = _SEPARATEUR_ERREURS.join(filter(None, (autre, echec)))
+    _log_error(f"[{job.id}] {echec}")
+    _set_status("Erreur coffre — voir journal.")
+
+
+def _historiser_coffre(job: _Job):
+    try:
+        hist_mod.update(job)
+    except Exception as e:  # l'envoi vers Notion doit suivre malgré tout
+        _logger.warning("[%s] Historique non mis à jour après le coffre (%s)",
+                        job.id, type(e).__name__)
+
+
 # ─── Traitement complet d'un job ─────────────────────────────────────────────
 def _process_job(job: _Job):
-    """Séquence : archive audio → transcription → sauvegarde txt → push Notion."""
+    """Séquence : archive audio → transcription → sauvegarde txt → coffre → Notion."""
 
-    # ── Cas transcript-only : pas d'audio à traiter, aller directement à Notion ──
-    if job.status_transcript == "done" and job.transcript and not job.wav_path:
+    # ── Texte déjà là (import, reprise) : seuls restent le coffre et Notion ──
+    if job.status_transcript == "done" and job.transcript:
         txt_path = _save_transcript_local(job)
         if txt_path:
             job.transcript_path = txt_path
         hist_mod.update(job)
+        _do_step_coffre(job)
         if job.output_mode == "fichier":
             job.status_notion = "skipped"
             hist_mod.update(job)
@@ -1556,6 +1686,7 @@ def _process_job(job: _Job):
             if txt_path:
                 job.transcript_path = txt_path
             hist_mod.update(job)
+            _do_step_coffre(job)
 
             # 4. Push selon mode de sortie
             if job.output_mode == "fichier":
@@ -1672,17 +1803,30 @@ def _liberer_jobs_attente():
         _refresh_ui()
 
 
-def _remettre_en_file(job: "_Job", tete: bool = False):
-    """Met le job en file après l'avoir retiré de l'attente du modèle (une seule source
-    de vérité : sinon il serait traité deux fois). Sans effet s'il est déjà en file."""
+def _job_pris_en_charge(job_id: str) -> bool:
+    """Vrai si le job est en file, en attente de modèle, en cours, ou si un bouton
+    l'envoie (son texte ne doit pas être vidé). À appeler avec `_queue_lock` tenu."""
+    courant = _current_job
+    return ((courant is not None and courant.id == job_id)
+            or job_id in _envois_notion or job_id in _depots_coffre
+            or any(j.id == job_id for j in _job_queue)
+            or any(j.id == job_id for j in _jobs_attente_modele))
+
+
+def _remettre_en_file(job: "_Job", tete: bool = False, preparer=None) -> bool:
+    """Met le job en file, sauf s'il est déjà pris en charge : il serait alors traité
+    deux fois. Un refus (False) ne modifie rien ; `preparer(job)` n'est appliqué,
+    sous `_queue_lock`, qu'à un job accepté."""
     with _queue_lock:
-        _jobs_attente_modele[:] = modeles.sans_job(_jobs_attente_modele, job.id)
-        if any(j.id == job.id for j in _job_queue):
-            return
+        if _job_pris_en_charge(job.id):
+            return False
+        if preparer:
+            preparer(job)
         if tete:
             _job_queue.appendleft(job)
         else:
             _job_queue.append(job)
+    return True
 
 
 def _noms_attendus_par_les_jobs() -> list:
@@ -1819,8 +1963,7 @@ def _arreter_telechargement():
 
 def _job_attend_modele(job: "_Job") -> bool:
     """Vrai (et job mis de côté) si le job doit transcrire avec un modèle absent."""
-    requise = modeles.transcription_requise(
-        job.status_transcript, job.transcript, job.wav_path)
+    requise = modeles.transcription_requise(job.status_transcript, job.transcript)
     # Un nom hors liste n'est pas téléchargeable : on laisse la transcription échouer
     # avec son message plutôt que de faire attendre le job indéfiniment.
     disponible = (job.model_name not in modeles.MODELES
@@ -1881,10 +2024,17 @@ def _worker_loop():
                 if not _job_queue:
                     break
                 job = _job_queue.popleft()
-            if _job_attend_modele(job):
+                _current_job = job  # même section : le job reste toujours repérable
+            try:
+                mis_de_cote = _job_attend_modele(job)
+            except Exception:
+                _logger.exception("Job %s mis de côté sur une exception", job.id)
+                mis_de_cote = True  # repris au prochain lancement
+            if mis_de_cote:
+                with _queue_lock:
+                    _current_job = None
                 continue  # mis de côté : le worker reste libre pour les autres jobs
             _worker_busy = True
-            _current_job = job
             _worker_cancel_event.clear()
             _prevent_sleep()
             try:
@@ -1897,40 +2047,77 @@ def _worker_loop():
             finally:
                 _allow_sleep()
                 _worker_busy = False
-                _current_job = None
+                with _queue_lock:
+                    _current_job = None
                 _lancer_passe_conservation()  # après chaque job, quelle qu'en soit l'issue
         # Queue vide — forcer le retour à Idle
-        _refresh_ui()
+        try:
+            _refresh_ui()
+        except Exception:  # l'affichage ne doit pas tuer le worker
+            _logger.exception("Rafraîchissement de l'interface impossible")
 
 
 # ─── Relance d'étapes depuis l'historique ────────────────────────────────────
-def _requeue_transcribe(job: _Job):
-    """Relance la transcription (+ notion si pertinent) depuis le panel historique."""
-    if not _warn_if_on_battery():
-        return
+def _preparer_transcription(job: _Job):
+    """Remet à zéro un job accepté en file. Le nouveau texte n'est pas dans Notion,
+    même si une page existe (elle n'est pas renvoyée seule) ; une erreur d'envoi
+    sur cette page reste affichée."""
     job.status_transcript = "queued"
     job.transcript = ""
     job.transcript_path = ""
-    if job.output_mode != "fichier":
+    erreur_sur_page = bool(job.notion_url) and job.status_notion == "error"
+    if job.output_mode != "fichier" and not erreur_sur_page:
         job.status_notion = "pending"
+    if job.status_coffre != "done":
+        job.status_coffre = "pending"
+
+
+def _changer_modele_en_attente(job: _Job, modele: str) -> bool:
+    """Vrai si le job attend sa transcription (en file ou faute de modèle) : seul le
+    modèle change, sa place reste la même."""
+    with _queue_lock:
+        en_file = (job.status_transcript == "queued"
+                   and any(j.id == job.id for j in _job_queue))
+        if not en_file and all(j.id != job.id for j in _jobs_attente_modele):
+            return False
+        job.model_name = modele
     hist_mod.update(job)
-    _remettre_en_file(job, tete=True)  # priorité haute
+    _demander_modele(modele)  # libère aussitôt le job si le modèle est présent
+    _refresh_ui()
+    return True
+
+
+def _requeue_transcribe(job: _Job, modele: str | None = None):
+    """Relance la transcription (+ notion si pertinent) depuis le panel historique."""
+    if not _warn_if_on_battery():
+        return
+    nom = modele or job.model_name
+    if _changer_modele_en_attente(job, nom):
+        return
+
+    def _preparer(j: _Job):
+        j.model_name = nom
+        _preparer_transcription(j)
+
+    if not _remettre_en_file(job, tete=True, preparer=_preparer):  # priorité haute
+        _set_status("Cet enregistrement est déjà en file ou en cours.")
+        return
+    hist_mod.update(job)
     _work_event.set()
     _refresh_ui()
 
 
-def _requeue_notion(job: _Job):
-    """Relance uniquement le push Notion (transcript déjà disponible)."""
+def _requeue_notion(job: _Job, renvoi: bool = True):
+    """Relance uniquement le push Notion (transcript déjà disponible). `renvoi` faux :
+    premier envoi, sans effet si le worker a créé la page depuis l'affichage."""
     if not job.transcript:
         _log_error(f"[{job.id}] Pas de transcript disponible pour push Notion.")
         return
-    job.status_notion = "pending"
-    hist_mod.update(job)
 
     def _push_thread():
         _prevent_sleep()
         try:
-            _do_step_notion(job)
+            _do_step_notion(job, renvoi=renvoi)
         finally:
             _allow_sleep()
             _refresh_ui()
@@ -1938,14 +2125,56 @@ def _requeue_notion(job: _Job):
     threading.Thread(target=_push_thread, daemon=True).start()
 
 
+def _requeue_coffre(job: _Job):
+    """Dépôt demandé depuis l'historique, hors du thread Tk."""
+    if job.status_transcript != "done" or not job.transcript:
+        _log_error(f"[{job.id}] Pas de transcript disponible pour le coffre.")
+        return
+
+    # Marqué dès le clic : le fil peut attendre `_verrou_coffre`.
+    with _queue_lock:
+        if job.id in _depots_coffre:
+            return
+        _depots_coffre.add(job.id)
+
+    def _depot_thread():
+        _prevent_sleep()
+        try:
+            avant = job.coffre_path
+            if _do_step_coffre(job, relance=True) and job.status_coffre == "done":
+                # Journal, pas barre d'état : `_refresh_ui` l'effacerait aussitôt.
+                suite = ("Transcription déposée dans le coffre."
+                         if job.coffre_path != avant
+                         else "Note déjà dans le coffre : rien de créé.")
+                _log_error(f"[{job.id}] {suite}")
+        finally:
+            with _queue_lock:
+                _depots_coffre.discard(job.id)
+            _allow_sleep()
+            _refresh_ui()
+            if _root:
+                _root.after(0, _refresh_history_panel)
+
+    threading.Thread(target=_depot_thread, daemon=True).start()
+
+
+def _est_termine(job: _Job, dossier_coffre: str) -> bool:
+    """Plus rien à faire : transcrit, Notion et coffre faits ou sans objet (coffre
+    désactivé, ou transcription purgée : il n'y a plus rien à déposer)."""
+    coffre_regle = (job.status_coffre in ("done", "skipped")
+                    or bool(job.transcript_purge_le)
+                    or not _coffre_concerne(job, dossier_coffre))
+    return (job.status_transcript == "done"
+            and job.status_notion in ("done", "skipped")
+            and coffre_regle)
+
+
 def _delete_all_done():
-    """Supprime de l'historique tous les jobs terminés (transcript=done ET notion=done/skipped)."""
+    """Supprime de l'historique tous les jobs terminés (voir `_est_termine`)."""
     import tkinter.messagebox as mb
-    def _is_done(j: _Job) -> bool:
-        return (j.status_transcript == "done" and
-                j.status_notion in ("done", "skipped"))
+    dossier = user_config.get("coffre_dir", "")
     with _all_jobs_lock:
-        to_delete = [j for j in _all_jobs if _is_done(j)]
+        to_delete = [j for j in _all_jobs if _est_termine(j, dossier)]
     if not to_delete:
         mb.showinfo("Supprimer terminés", "Aucun enregistrement terminé à supprimer.")
         return
@@ -1966,12 +2195,10 @@ def _delete_all_done():
 def _delete_all():
     """Supprime des jobs de l'historique via un choix : Complets / Tous / Annuler."""
     import tkinter as tk_dlg
+    dossier = user_config.get("coffre_dir", "")
     with _all_jobs_lock:
         total = len(_all_jobs)
-        done_count = sum(
-            1 for j in _all_jobs
-            if j.status_transcript == "done" and j.status_notion in ("done", "skipped")
-        )
+        done_count = sum(1 for j in _all_jobs if _est_termine(j, dossier))
     if total == 0:
         import tkinter.messagebox as mb
         mb.showinfo("Supprimer tout", "L'historique est déjà vide.")
@@ -2028,7 +2255,7 @@ def _delete_all():
         unfinished_count = total - done_count
         if unfinished_count:
             msg = (f"{unfinished_count} enregistrement(s) sur {total} ne sont pas encore\n"
-                   f"transcrits ou envoyés vers Notion.\n\n"
+                   f"transcrits, envoyés vers Notion ou déposés dans le coffre.\n\n"
                    f"Supprimer quand même TOUT l'historique ?")
             if not mb.askyesno("Supprimer tout", msg, default="no", icon="warning"):
                 return
@@ -2067,45 +2294,72 @@ def _bulk_transcribe_all():
                         default="yes"):
         return
     for job in candidates:
-        job.status_transcript = "queued"
-        job.transcript = ""
-        job.transcript_path = ""
-        if job.output_mode != "fichier":
-            job.status_notion = "pending"
-        hist_mod.update(job)
-        _remettre_en_file(job)
+        # Refusé si déjà pris en charge (un job en cours d'archivage est « queued »)
+        if _remettre_en_file(job, preparer=_preparer_transcription):
+            hist_mod.update(job)
+    for nom in set(_noms_attendus_par_les_jobs()):
+        _demander_modele(nom)  # sans attendre le prochain essai de téléchargement
     _work_event.set()
     _refresh_ui()
     if _history_win and _history_win.winfo_exists():
         _refresh_history_panel()
 
 
-def _check_pending_at_startup():
-    """Au démarrage, relance automatiquement et silencieusement les transcriptions
-    laissées en attente ou interrompues (ex: PC éteint en pleine transcription)."""
-    if _is_on_battery():
-        return
+def _envoi_en_plan(job: _Job) -> bool:
+    """Transcrit, mais l'application s'est arrêtée avant le coffre ou Notion.
+
+    Jamais les entrées au coffre « skipped » (antérieures au coffre, Agenda, Email)
+    ni en erreur Notion : rien de tout cela ne doit partir seul.
+    """
+    if job.status_transcript != "done" or not job.transcript:
+        return False
+    if job.status_coffre == "skipped" or job.status_notion == "error":
+        return False
+    return (job.status_coffre in ("pending", "running")
+            or (job.status_notion == "pending" and not job.notion_url))
+
+
+def _signaler_envois_interrompus():
+    """Un envoi Notion coupé a peut-être créé la page : erreur visible, pas de reprise."""
     with _all_jobs_lock:
-        candidates = [
-            j for j in _all_jobs
-            if j.status_transcript in ("queued", "running", "error")
-            and j.meeting_type != "Agenda"
-            and os.path.isfile(j.wav_path)
-        ]
-    if not candidates:
-        return
-    for job in candidates:
-        job.status_transcript = "queued"
-        job.transcript = ""
-        job.transcript_path = ""
-        if job.output_mode != "fichier":
-            job.status_notion = "pending"
+        coupes = [j for j in _all_jobs
+                  if j.status_notion == "running" and j.status_transcript == "done"
+                  and j.meeting_type != "Agenda"]
+    for job in coupes:
+        job.status_notion = "error"
+        job.error_msg = "Envoi Notion interrompu : vérifier Notion avant de renvoyer."
         hist_mod.update(job)
-        _remettre_en_file(job)
+
+
+def _reprendre_jobs_en_plan():
+    """Remet en file le travail laissé en plan par la session précédente.
+
+    La file vit en mémoire : un job « queued » ou « running » au moment d'un arrêt
+    brutal n'y est plus, alors que son audio est intact. Les échecs (« error ») ne
+    sont retentés que sur secteur. Un job déjà transcrit à qui il manque le coffre
+    ou Notion est repris sans être retranscrit. Aucun appel Tk : la boucle n'est pas
+    lancée.
+    """
+    _signaler_envois_interrompus()
+    statuts = ("queued", "running")
+    if not _is_on_battery():
+        statuts += ("error",)
+    with _all_jobs_lock:
+        # _all_jobs va du plus récent au plus ancien : le plus ancien passe d'abord
+        anciens = list(reversed(_all_jobs))
+    a_transcrire = [j for j in anciens
+                    if j.status_transcript in statuts and j.meeting_type != "Agenda"
+                    and j.wav_path and os.path.isfile(j.wav_path)]
+    repris = [j for j in anciens if _envoi_en_plan(j) and _remettre_en_file(j)]
+    for job in a_transcrire:
+        if _remettre_en_file(job, preparer=_preparer_transcription):
+            hist_mod.update(job)
+            repris.append(job)
+    if not repris:
+        return
     _work_event.set()
-    _refresh_ui()
-    if _history_win and _history_win.winfo_exists():
-        _refresh_history_panel()
+    _logger.info("Reprise de %d job(s) interrompu(s) : %s", len(repris),
+                 ", ".join(j.id for j in repris))
 
 
 # ─── Notes manuelles (mini-fenêtre flottante) ─────────────────────────────────
@@ -2674,9 +2928,11 @@ def _refresh_ui():
     if _root:
         _root.after(0, _update_window_state)
     if _icon:
-        _icon.icon  = _make_icon(_recording)
-        _icon.title = "MeetNote — Enregistrement…" if _recording else "MeetNote — Prêt"
-        _icon.menu  = _build_menu()
+        with _verrou_icone:
+            _icon.icon  = _make_icon(_recording)
+            _icon.title = ("MeetNote — Enregistrement…" if _recording
+                           else "MeetNote — Prêt")
+            _icon.menu  = _build_menu()
 
 def _update_window_state():
     if _recording:
@@ -2852,6 +3108,7 @@ def _run_agenda_digest_bg(force: bool = False):
             status_audio="done",
             status_transcript="done",
             status_notion="running",
+            status_coffre="skipped",
         )
         with _all_jobs_lock:
             _all_jobs.insert(0, job)
@@ -3063,6 +3320,8 @@ def _refresh_history_panel():
                  font=("Segoe UI", 9), bg=S_BASE, fg=FG3).pack(pady=30)
         return
 
+    coffre_dir = user_config.get("coffre_dir", "")  # une seule lecture par affichage
+
     for job in jobs:
         # Carte
         card = tk.Frame(_history_list_frame, bg=S_CARD, bd=0)
@@ -3118,7 +3377,8 @@ def _refresh_history_panel():
 
         for label, status in [("AUDIO", job.status_audio),
                                ("TRANSCRIPT", job.status_transcript),
-                               ("NOTION", job.status_notion)]:
+                               ("NOTION", job.status_notion),
+                               ("COFFRE", job.status_coffre)]:
             b_bg, b_fg = _badge_colors(status)
             icon = _badge_text(status)
             pill = tk.Label(badges_row, text=f"{icon} {label}",
@@ -3199,8 +3459,7 @@ def _refresh_history_panel():
                     model_combo_h.pack(side="left", padx=(0, 4))
 
                     def _do_retranscribe(_j=j, _mv=model_var_h):
-                        _j.model_name = _mv.get()
-                        _requeue_transcribe(_j)
+                        _requeue_transcribe(_j, _mv.get())
                         _refresh_history_panel()
 
                     lbl = "📝 Transcribe" if j.status_transcript in ("queued", "error") else "🔄 Re-transcribe"
@@ -3208,16 +3467,14 @@ def _refresh_history_panel():
 
             # Notion : toujours proposer si transcript disponible
             if can_push_notion:
-                notion_lbl = "→ Notion" if j.status_notion in ("pending", "error") else "↺ Re-push Notion"
-                notion_fg  = "#88d982" if j.status_notion in ("pending", "error") else "#9ab4e8"
-                def _do_force_notion(_j=j):
-                    _j.status_notion = "pending"
-                    _j.output_mode   = "notion"
-                    hist_mod.update(_j)
-                    _requeue_notion(_j)
+                premier_envoi = not j.notion_url and j.status_notion in ("pending", "error")
+                notion_lbl = "→ Notion" if premier_envoi else "↺ Re-push Notion"
+                notion_fg  = "#88d982" if premier_envoi else "#9ab4e8"
+                def _do_force_notion(_j=j, _renvoi=not premier_envoi):
+                    _requeue_notion(_j, _renvoi)
                     _refresh_history_panel()
                 _ghost_btn(btn_row, notion_lbl, notion_fg,
-                           lambda _j=j: _do_force_notion(_j))
+                           _do_force_notion)
 
             if j.transcript_path and os.path.isfile(j.transcript_path):
                 _ghost_btn(btn_row, "📄 View txt", FG2,
@@ -3254,7 +3511,7 @@ def _refresh_history_panel():
         if j.error_msg:
             err_row = tk.Frame(card, bg=S_CARD)
             err_row.pack(fill="x", padx=10, pady=(0, 6))
-            tk.Label(err_row, text=f"⚠  {j.error_msg[:90]}",
+            tk.Label(err_row, text=f"⚠  {j.error_msg[:180]}",
                      font=("Consolas", 7), bg=S_CARD, fg="#ffb4ab",
                      anchor="w", wraplength=400, justify="left").pack(fill="x")
 
@@ -3269,6 +3526,19 @@ def _refresh_history_panel():
 
         del_row = tk.Frame(card, bg=S_CARD)
         del_row.pack(fill="x", padx=10, pady=(0, 6))
+        # Sur cette ligne : la rangée d'actions déborde déjà de la fenêtre.
+        if (j.status_transcript == "done" and j.transcript
+                and _coffre_concerne(j, coffre_dir)):
+            def _do_coffre(_j=j):
+                _requeue_coffre(_j)
+                _refresh_history_panel()
+            deja = j.status_coffre == "done"
+            tk.Button(del_row, text="↺ Coffre" if deja else "→ Coffre",
+                      font=("Segoe UI", 7, "bold"), bg=S_HIGH,
+                      fg="#9ab4e8" if deja else "#88d982",
+                      activebackground=S_TOP, activeforeground=FG,
+                      relief="flat", bd=0, padx=8, pady=3, cursor="hand2",
+                      command=_do_coffre).pack(side="left")
         tk.Button(del_row, text="🗑 Delete", font=("Segoe UI", 7),
                   bg=S_CARD, fg=FG3,
                   activebackground="#3a1010", activeforeground="#ff6666",
@@ -4424,6 +4694,7 @@ def _import_outlook_mails():
                 language="",
                 meeting_type="Email",
                 output_mode=output,
+                status_coffre="skipped",
                 meeting_name=mname,
                 teams_participants=[mail["sender"]] if mail["sender"] else [],
                 status_audio="done",
@@ -4755,6 +5026,34 @@ def _import_teams_transcripts():
     threading.Thread(target=_charger, daemon=True).start()
 
 
+def _creer_job_transcript(maintenant: datetime.datetime, texte: str, nom: str,
+                          type_reunion: str, sortie: str) -> _Job:
+    """Job d'un transcript importé, toujours mis en file : le worker écrit le .txt
+    et dépose la note du coffre, quelle que soit la sortie."""
+    job = _Job(
+        id=maintenant.strftime("%Y%m%d_%H%M%S") + "_txt",
+        wav_path="",
+        start_time=maintenant,
+        duration_min=0,
+        model_name="",
+        language="",
+        meeting_type=type_reunion if type_reunion not in ("—",) else "",
+        output_mode=sortie,
+        meeting_name=nom,
+        status_audio="done",
+        status_transcript="done",
+        status_notion="pending" if sortie == "notion" else "skipped",
+        transcript=texte,
+    )
+    with _all_jobs_lock:
+        _all_jobs.insert(0, job)
+    hist_mod.add(job)
+    with _queue_lock:
+        _job_queue.appendleft(job)
+    _work_event.set()
+    return job
+
+
 def _import_transcript():
     """Dialogue pour importer un transcript : fichier texte ou copier-coller."""
     import tkinter.messagebox as mb
@@ -4891,36 +5190,14 @@ def _import_transcript():
         mtype = _type_var.get() if _type_var else ""
         output = _output_var.get() if _output_var else "notion"
 
-        job = _Job(
-            id=now.strftime("%Y%m%d_%H%M%S") + "_txt",
-            wav_path="",
-            start_time=now,
-            duration_min=0,
-            model_name="",
-            language="",
-            meeting_type=mtype if mtype not in ("—",) else "",
-            output_mode=output,
-            meeting_name=mname,
-            status_audio="done",
-            status_transcript="done",
-            status_notion="pending" if output == "notion" else "skipped",
-            transcript=text,
-        )
-
-        with _all_jobs_lock:
-            _all_jobs.insert(0, job)
-        hist_mod.add(job)
-
-        if output == "notion":
-            with _queue_lock:
-                _job_queue.appendleft(job)
-            _work_event.set()
+        _creer_job_transcript(now, text, mname, mtype, output)
 
         _refresh_ui()
         if _history_win and _history_win.winfo_exists():
             _refresh_history_panel()
         wc = len(text.split())
-        _log_error(f"Transcript importé : {mname} ({wc} mots) → Notion en cours…")
+        suite = " → Notion en cours…" if output == "notion" else ""
+        _log_error(f"Transcript importé : {mname} ({wc} mots){suite}")
         dlg.destroy()
 
     tk.Button(btn_frame, text="Importer et envoyer vers Notion",
@@ -4977,6 +5254,19 @@ def _ouvrir_assistant():
         a_la_fin=_fin_assistant,
         enregistrement_en_cours=lambda: _recording,
     )
+
+
+def _enregistrer_coffre(saisie: str) -> tuple[bool, str]:
+    """Enregistre le dossier du coffre saisi ; refusé, l'ancienne valeur reste."""
+    dossier = coffre.normaliser_dossier(saisie)
+    motif = coffre.motif_refus(dossier) if dossier else ""
+    if motif:
+        return False, motif
+    try:
+        user_config.save({"coffre_dir": dossier})
+    except OSError as e:
+        return False, f"Erreur : {e}"
+    return True, "✓ Coffre enregistré." if dossier else "✓ Dépôt désactivé."
 
 
 def _open_settings():
@@ -5050,6 +5340,7 @@ def _open_settings():
     act_notion  = _make_tab("notion",  "  Notion  ")
     _make_tab("general", "  Général  ")
     _make_tab("outlook", "  Outlook  ")
+    _make_tab("coffre",  "  Coffre  ")
     tk.Frame(win, bg=S_HIGH, height=1).pack(fill="x")
 
     # ── Tab : Notion
@@ -5482,6 +5773,44 @@ def _open_settings():
     graph_tenant_var.trace_add("write", _maj_bouton_graph)
     _maj_bouton_graph()
 
+    # ── Tab : Coffre
+    tab_c = tab_bodies["coffre"][0]
+    tk.Label(tab_c,
+             text="En plus de Notion, chaque transcription est déposée en note Markdown "
+                  f"dans le dossier {coffre.DOSSIER_ENTREE} du coffre. Les notes "
+                  "existantes ne sont jamais modifiées. Laisser vide pour désactiver.",
+             font=("Segoe UI", 8), bg=S_CARD, fg=FG2, wraplength=360,
+             justify="left").pack(anchor="w")
+    coffre_var = _field(tab_c, "Dossier du coffre", user_config.get("coffre_dir", ""))
+
+    def _parcourir_coffre():
+        from tkinter import filedialog
+        choisi = filedialog.askdirectory(parent=win, title="Dossier du coffre",
+                                         mustexist=True)
+        if choisi:
+            coffre_var.set(os.path.normpath(choisi))
+
+    tk.Button(tab_c, text="Parcourir…", font=("Segoe UI", 8), bg=S_HIGH, fg=FG,
+              activebackground=S_TOP, activeforeground=FG,
+              relief="flat", bd=0, padx=10, pady=5, cursor="hand2",
+              command=_parcourir_coffre).pack(anchor="w", pady=(8, 0))
+    coffre_status_lbl = tk.Label(tab_c, font=("Segoe UI", 8), bg=S_CARD, fg=FG3,
+                                 wraplength=360, justify="left")
+    coffre_status_lbl.pack(anchor="w", pady=(6, 0))
+    if not coffre_var.get():
+        coffre_status_lbl.config(text="Dépôt désactivé.")
+    else:
+        motif_coffre = coffre.motif_refus(coffre_var.get())
+        coffre_status_lbl.config(text=motif_coffre or "Dépôt activé.",
+                                 fg=ERR if motif_coffre else FG3)
+
+    def _save_coffre():
+        ok, message = _enregistrer_coffre(coffre_var.get())
+        coffre_status_lbl.config(text=message, fg="#00cc66" if ok else ERR)
+        if ok:
+            coffre_var.set(user_config.get("coffre_dir", ""))
+            _refresh_history_panel()  # boutons « Coffre » à jour
+
     # ── Footer boutons
     footer = tk.Frame(win, bg=S_MAIN)
     footer.pack(fill="x", side="bottom")
@@ -5495,6 +5824,8 @@ def _open_settings():
             _save_notion()
         elif tab == "outlook":
             _save_ews()
+        elif tab == "coffre":
+            _save_coffre()
         elif tab == "general":
             _sauver_graph()
             _sauver_conservation()
@@ -5824,27 +6155,7 @@ def main():
                 _logger.warning("Historique : entrée n°%d ignorée (%s)",
                                 rang, type(exc).__name__)
 
-    # ── Reprise des jobs laissés en plan ────────────────────────────────────
-    # La file de travail vit en mémoire : un job « queued » ou « running » au
-    # moment d'un crash natif (access violation WASAPI) n'y est plus au
-    # redémarrage, alors que son audio est intact sur le disque. Sans cette
-    # reprise il faudrait le relancer à la main depuis l'historique.
-    with _all_jobs_lock:
-        orphelins = [j for j in _all_jobs
-                     if j.status_transcript in ("queued", "running")
-                     and j.wav_path and os.path.isfile(j.wav_path)]
-    if orphelins:
-        for job in orphelins:
-            job.status_transcript = "queued"
-            hist_mod.update(job)
-        with _queue_lock:
-            # L'historique est du plus récent au plus ancien : on remet dans
-            # l'ordre chronologique pour traiter le plus ancien d'abord.
-            _job_queue.extend(reversed(orphelins))
-        _work_event.set()
-        _logger.info("Reprise de %d job(s) interrompu(s) : %s", len(orphelins),
-                     ", ".join(j.id for j in orphelins))
-
+    _reprendre_jobs_en_plan()
     _recuperer_enregistrements_interrompus()
     # Après la reprise : les jobs remis en file sont exclus de la suppression.
     _lancer_passe_conservation()
@@ -5894,7 +6205,6 @@ def main():
     # ── Planification du digest quotidien ────────────────────────────────────
     # Démarre 3 s après la fenêtre pour laisser tkinter s'initialiser
     root.after(3_000, _schedule_daily_digest)
-    root.after(5_000, _check_pending_at_startup)
     # Première passe périodique une période après celle du démarrage
     root.after(_CONSERVATION_PERIODE_H * 3_600_000, _planifier_passe_conservation)
     root.after(_AFFICHAGE_SONDAGE_MS, _sonder_demande_affichage)

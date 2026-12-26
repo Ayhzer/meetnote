@@ -40,6 +40,7 @@ The PC app pushes to a Notion database used as the backend:
 - `teams_roster.py` — Reads Teams log files to extract participant names. `TeamsRosterWatcher` polls every 15s during recording.
 - `outlook_mail.py` — Outlook mail reading (for attachments feature).
 - `whisper_local.py` — Standalone Whisper helper (used outside the tray context).
+- `coffre.py` — Deposits each transcript as a Markdown note into `00_A-traiter/` of an optional vault (`coffre_dir` setting). Never overwrites, moves or deletes a note; the vault's own `CLAUDE.md` is authoritative for names and headers. `retention.py` and `passe_conservation.py` must never touch the vault.
 - `perf_profile.py` — Decides how much of the machine transcription may use: `(streams, threads)` from cores, free RAM, AC/battery, CPU load, recording in progress. Unit tests in `test_perf_profile.py`; `test_transcription_parallele.py` is the slow integration test proving parallel output matches serial.
 
 **Shared:**
@@ -47,13 +48,14 @@ The PC app pushes to a Notion database used as the backend:
 
 ## Job pipeline
 
-Jobs flow through these states: `queued → running → done / error` for each of the two independent steps: `status_transcript` and `status_notion`. A single daemon worker thread (`_worker_loop`) processes the queue sequentially to avoid CPU overload. Jobs can be re-queued from the history panel for any step.
+Jobs flow through these states: `queued → running → done / error` for `status_transcript`; `status_coffre` and `status_notion` are two further independent steps (`pending → running → done / error / skipped`). A single daemon worker thread (`_worker_loop`) processes the queue sequentially to avoid CPU overload. Jobs can be re-queued from the history panel for any step. `_remettre_en_file` refuses a job already queued, waiting for a model or running; `_reprendre_jobs_en_plan` is the only startup resume. A job that has a `notion_url` is never pushed again automatically. Queue and step tests run the real tray functions through `banc_tray.py` (the tray itself is not importable in tests).
 
 Pipeline steps in order:
 1. Archive audio: WAV → Opus 24 kbps via ffmpeg (fallback: copy as WAV) → `Documents/MeetNote/audio/`
 2. Transcribe: faster-whisper (CPU, int8). Splits audio at 10-min segments, transcribed **in parallel** when the machine allows — `perf_profile.py` decides `(streams, threads)` from physical cores, free RAM, AC/battery, CPU load and whether a recording is running. Measured on 8 cores: 2 streams × 4 threads = 26 % faster than serial; raising `cpu_threads` alone gains nothing (Whisper decoding is autoregressive). User setting in Settings → Général. Applies MFCC+DBSCAN diarization (no external deps). Speakers are labelled `SPKR_1`, `SPKR_2`… (or the Teams name when known), with no voice-based gender detection (labelling logic in `diarisation_etiquettes.py`).
 3. Save transcript: `Documents/MeetNote/transcripts/transcript_YYYYMMDD_HHMMSS.txt`
-4. Push to Notion (or save to file if output_mode = "fichier")
+4. Deposit into the vault, if configured (not for Agenda and Email jobs). A failure here never blocks Notion, and vice versa.
+5. Push to Notion (or save to file if output_mode = "fichier")
 
 ## Audio capture
 

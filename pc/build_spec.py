@@ -118,6 +118,7 @@ hidden_imports = [
     "recuperation_enregistrements",
     "conversion_audio",
     "chemin_transcript",
+    "coffre",
     "retention",
     "corbeille",
     "passe_conservation",

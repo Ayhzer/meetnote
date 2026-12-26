@@ -125,6 +125,13 @@ class TestHistoryLoad(_BaseTemporaire):
         self.assertEqual(entree["participants_invites"], [])
         self.assertEqual(entree["teams_participants"], ["Ana"])
 
+    def test_ancien_historique_n_est_pas_a_deposer_dans_le_coffre(self):
+        self._ecrire_brut(b'[{"id": "a", "status_transcript": "done"}]')
+        entree = history.load()[0]
+        for champs in (entree, history.champs_job({"id": "a"})):
+            self.assertEqual(champs["status_coffre"], "skipped")
+            self.assertEqual(champs["coffre_path"], "")
+
     def test_participants_invites_conserves_au_rechargement(self):
         self._ecrire_brut(b'[{"id": "a", "participants_invites": ["Bob"]}]')
         self.assertEqual(history.load()[0]["participants_invites"], ["Bob"])
@@ -151,6 +158,7 @@ class TestChampsJob(_BaseTemporaire):
         "teams_participants": ["Ana"], "participants_invites": ["Bob", "Cléa"],
         "status_audio": "done", "status_transcript": "error",
         "status_notion": "pending",
+        "status_coffre": "error", "coffre_path": "TR_point.md",
         "transcript": "texte", "whisper_transcript": "brut whisper",
         "teams_transcript": "collé Teams", "notes": "note manuelle é",
         "transcript_path": "t.txt", "notion_url": "https://n", "error_msg": "x",
@@ -168,7 +176,7 @@ class TestChampsJob(_BaseTemporaire):
         for cle in ("notes", "whisper_transcript", "teams_transcript",
                     "participants_invites", "teams_participants",
                     "participants_informes_le", "audio_supprime_le",
-                    "transcript_purge_le"):
+                    "transcript_purge_le", "status_coffre", "coffre_path"):
             self.assertEqual(champs[cle], self.ENTREE_COMPLETE[cle], cle)
 
     def test_entree_ancienne_donne_les_defauts(self):

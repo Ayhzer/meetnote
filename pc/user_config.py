@@ -34,6 +34,8 @@ _DEFAULTS = {
     "dossier_modeles":    "",
     # Modele Whisper choisi (vide = jamais choisi : fixe au premier lancement)
     "whisper_model":      "",
+    # Coffre de notes Markdown ou deposer les transcriptions (vide = desactive)
+    "coffre_dir":         "",
     # Microsoft Graph (transcripts Teams) : identifiants de l'application Entra ID
     "graph_client_id":    "",
     "graph_tenant_id":    "",

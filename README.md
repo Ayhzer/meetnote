@@ -61,19 +61,32 @@ Les trois étapes sont découplées et chacune est relançable indépendamment d
 2. **Transcription** (faster-whisper, local) → sauvegardée dans `Documents\MeetNote\transcripts\` avec timestamps `[HH:MM:SS]` par segment. Diarisation automatique (MFCC + DBSCAN) : identification des locuteurs `SPKR_1`, `SPKR_2`… (ou leur nom Teams quand il est connu), sans aucune détection de sexe.
 3. **Upload Notion** → ou export fichier local selon le mode choisi dans les paramètres
 
+#### Dépôt dans un coffre Markdown (facultatif)
+
+En plus de Notion, MeetNote peut déposer chaque transcription sous forme de note Markdown dans le dossier `00_A-traiter/` d'un coffre de notes (dossier synchronisé, par exemple).
+
+- **Réglage** : Settings → onglet **Coffre**, champ dossier. Vide : dépôt désactivé. Le dossier n'est accepté que s'il contient un fichier `CLAUDE.md` et un dossier `00_A-traiter/`.
+- **Quand** : après la transcription et avant Notion, quel que soit le mode de sortie. Les deux étapes sont indépendantes : l'échec de l'une ne bloque pas l'autre. Les jobs Agenda et Email ne sont pas déposés.
+- **Fichier** : `TR_AAAA-MM-JJ_HHMM_titre-court.md`. Une note existante n'est jamais modifiée ni écrasée, et une retranscription ne la redépose pas. Un nom déjà présent dans le coffre reçoit le suffixe `_2`, `_3`…
+- **Date** : début de l'enregistrement ou de la réunion Teams. Pour un audio ou un texte importé, MeetNote ne connaît que l'heure de l'import : c'est elle que porte la note.
+- **Historique antérieur** : activer le coffre ne dépose pas les anciens enregistrements ; le bouton **→ Coffre** permet de le faire au cas par cas.
+- La durée de conservation ne s'applique pas au coffre : MeetNote n'y supprime rien.
+
 #### Fenêtre Historique
 
 Accessible via la sidebar (History). Affiche des cartes avec :
-- Badges de statut colorés : AUDIO / TRANSCRIPT / NOTION
+- Badges de statut colorés : AUDIO / TRANSCRIPT / NOTION / COFFRE
 - Boutons contextuels : Transcribe (avec sélecteur de modèle), Re-transcribe, → Notion, View txt, Open Notion
+- **→ Coffre** (ou **↺ Coffre** si la note a déjà été déposée), quand la transcription est disponible et le coffre configuré. **↺ Coffre** ne crée rien tant que la note existe encore dans le coffre configuré : à sa place d'origine, ou dans `00_A-traiter/`, `Transcriptions/<mois>/`, `RH/Transcriptions/`, `RH/A-arbitrer/` ou `_a-supprimer/`. Déplacée dans un autre dossier, elle est recréée
 - Bouton Delete (suppression de l'entrée)
-- **Bouton "🗑 Supprimer"** : supprime en masse tous les jobs terminés (transcript + notion = done)
+- **Bouton "🗑 Supprimer"** : supprime en masse tous les jobs terminés (transcription faite, et Notion comme coffre faits ou sans objet)
+- Retranscrire un enregistrement qui a déjà sa page Notion ne la renvoie pas : le badge NOTION reste en attente jusqu'à **↺ Re-push Notion**, qui crée une nouvelle page. La transcription n'est pas purgée d'ici là
 - **Bouton "📝 Transcrire tout"** : met en queue tous les jobs en attente ou en erreur
 - Bouton Import audio (supporte wav, mp3, opus, ogg, m4a, flac, webm, mp4)
 
 #### Paramètres
 
-Modal Settings : Notion token (avec toggle afficher/masquer), Database ID, mode de sortie (Notion ou fichier local uniquement).
+Modal Settings : Notion token (avec toggle afficher/masquer), Database ID, mode de sortie (Notion ou fichier local uniquement), dossier du coffre (onglet Coffre).
 
 #### Instance unique
 

@@ -1,6 +1,8 @@
 """Tests de passe_conservation.py : jobs factices, suppression et journal injectés."""
 import datetime
 import os
+import pathlib
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -301,6 +303,76 @@ class OrphelinsEtJournalTest(unittest.TestCase):
         bilan = env.passe([])
         env.journal.info.assert_called_once_with(bilan.resume())
         self.assertIn("0 audio(s)", bilan.resume())
+
+
+class CoffreIntactTest(unittest.TestCase):
+    """La conservation ne touche jamais au coffre, même si un job pointe dedans."""
+
+    NOTES = (("00_A-traiter",), ("Transcriptions", "2025-12"),
+             ("RH", "Transcriptions"))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.racine = pathlib.Path(tmp.name)
+        self.coffre = self.racine / "Coffre"
+        self.meetnote = [self.racine / "MeetNote" / nom
+                         for nom in ("audio", "transcripts", "tmp")]
+        for dossier in self.meetnote:
+            dossier.mkdir(parents=True)
+
+    def _ecrire(self, chemin):
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_bytes(f"contenu de {chemin.name}".encode())
+        return str(chemin)
+
+    def _photo(self):
+        return {str(p.relative_to(self.coffre)): p.read_bytes() if p.is_file() else None
+                for p in self.coffre.rglob("*")}
+
+    def _remplir_le_coffre(self):
+        h = _horodatage(VIEUX)
+        self._ecrire(self.coffre / "CLAUDE.md")
+        notes = [self._ecrire(self.coffre.joinpath(*parties, f"TR_{h}_note.md"))
+                 for parties in self.NOTES]
+        # Noms que la passe supprimerait s'ils étaient dans ses dossiers.
+        pieges = [self._ecrire(self.coffre / "00_A-traiter" / nom)
+                  for nom in (f"meetnote_{h}.opus", f"transcript_{h}.txt")]
+        return notes, pieges
+
+    def test_coffre_identique_apres_une_passe_qui_purge_tout(self):
+        notes, (audio_piege, texte_piege) = self._remplir_le_coffre()
+        archives, transcripts, tmp = self.meetnote
+        h = _horodatage(ANCIEN)
+        echus = _job("a", ANCIEN,
+                     wav_path=self._ecrire(archives / f"meetnote_{h}.opus"),
+                     transcript_path=self._ecrire(transcripts / f"transcript_{h}.txt"),
+                     coffre_path=notes[0])
+        egare = _job("b", VIEUX, wav_path=audio_piege, transcript_path=texte_piege,
+                     coffre_path=notes[1])
+        # Sans job : autre date que celles des jobs ci-dessus.
+        sans_job = _horodatage(VIEUX - datetime.timedelta(days=1))
+        self._ecrire(transcripts / f"transcript_{sans_job}.txt")
+        self._ecrire(tmp / f"rec_{sans_job}.wav")
+        avant = self._photo()
+
+        pc.executer_passe(
+            [echus, egare], MAINTENANT, 1, 1, str(archives), str(transcripts),
+            str(tmp), os.listdir, os.remove, lambda _job: None, mock.Mock())
+
+        self.assertEqual(self._photo(), avant)
+        for dossier in self.meetnote:
+            self.assertEqual(os.listdir(dossier), [], dossier.name)
+        self.assertEqual((echus.coffre_path, egare.coffre_path), tuple(notes[:2]))
+        self.assertEqual(echus.transcript, "")  # la purge a bien eu lieu
+
+    def test_les_modules_de_conservation_ignorent_le_coffre(self):
+        for module in ("passe_conservation.py", "retention.py"):
+            source = (pathlib.Path(__file__).parent / module).read_text(
+                encoding="utf-8")
+            for interdit in ("import coffre", "from coffre", "coffre_dir"):
+                with self.subTest(module=module, interdit=interdit):
+                    self.assertNotIn(interdit, source)
 
 
 if __name__ == "__main__":

@@ -654,6 +654,12 @@ class ScriptsDeBuildSansModeleTest(unittest.TestCase):
             with self.subTest(script=nom):
                 self.assertIn("conversion_audio", self._hidden_imports(nom))
 
+    def test_coffre_embarque_comme_module(self):
+        # Le tray l'importe au démarrage pour déposer les transcriptions.
+        for nom in self.SCRIPTS:
+            with self.subTest(script=nom):
+                self.assertIn("coffre", self._hidden_imports(nom))
+
     def _liste_litterale(self, nom, variable):
         for noeud in ast.walk(ast.parse(self._source(nom))):
             if not isinstance(noeud, ast.Assign):

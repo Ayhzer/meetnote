@@ -38,6 +38,9 @@ def _dict_to_job_dict(d: dict) -> dict:
         "status_audio": "done",
         "status_transcript": "queued",
         "status_notion": "pending",
+        # Entree anterieure au coffre : la mise a jour ne doit rien deposer seule.
+        "status_coffre": "skipped",
+        "coffre_path": "",
         "transcript": "",
         "whisper_transcript": "",
         "teams_transcript": "",
@@ -85,6 +88,8 @@ def champs_job(entree: dict) -> dict:
         "status_audio": entree.get("status_audio", "done"),
         "status_transcript": entree.get("status_transcript", "done"),
         "status_notion": entree.get("status_notion", "done"),
+        "status_coffre": entree.get("status_coffre", "skipped"),
+        "coffre_path": entree.get("coffre_path", ""),
         "transcript": entree.get("transcript", ""),
         "whisper_transcript": entree.get("whisper_transcript", ""),
         "teams_transcript": entree.get("teams_transcript", ""),

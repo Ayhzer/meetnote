@@ -96,6 +96,7 @@ class TestSauvegardeAtomique(_BaseTemporaire):
             {"ews_email": "a@b.fr", "notion_token": "nouveau",
              "notion_database_id": "", "dossier_modeles": "", "whisper_model": "",
              "graph_client_id": "", "graph_tenant_id": "", "mode": "fichier",
+             "coffre_dir": "",
              "retention_audio_jours": 30, "retention_transcript_jours": 180},
         )
         self.assertEqual(self._residus(), [])

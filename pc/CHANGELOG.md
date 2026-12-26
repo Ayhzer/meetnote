@@ -1,5 +1,40 @@
 # MeetNote PC — Changelog
 
+## [3.7.0] — 2026-12-26
+
+### Dépôt des transcriptions dans un coffre de notes
+- **Chaque transcription peut aussi être déposée en fichier Markdown** dans le dossier
+  `00_A-traiter` d'un coffre de notes, en plus de Notion. Enregistrements, imports audio,
+  textes collés et imports Teams sont concernés, pas l'agenda ni les mails.
+- **Notion et le coffre sont indépendants** : si l'un échoue, l'autre reçoit quand même la
+  transcription.
+- **Réglage dans Paramètres → Coffre**, vide par défaut (dépôt désactivé). Un dossier qui
+  n'est pas un coffre est refusé, et MeetNote n'écrit jamais ailleurs.
+- **Rien n'est jamais écrasé, déplacé ni supprimé dans le coffre**, y compris par la
+  suppression automatique. Un nom déjà pris reçoit `_2`, `_3`…
+- **Historique** : badge COFFRE et bouton « → Coffre » pour déposer ou relancer. Les
+  enregistrements antérieurs à cette version ne sont pas déposés d'eux-mêmes.
+- « Supprimer terminés » attend aussi que le dépôt soit fait, sauf si le coffre est désactivé.
+
+### Aussi dans cette version
+- Un texte importé en sortie « fichier » est maintenant bien enregistré sur le poste.
+- Fenêtre de notes façon bloc-notes, au titre de la réunion.
+
+## [3.6.3] — 2026-12-26
+
+### Correctifs — doublons dans Notion
+- **Un enregistrement repris au démarrage n'est plus transcrit ni envoyé deux fois.** Deux
+  reprises se succédaient à 5 secondes d'écart et relançaient le même enregistrement. Il n'y
+  en a plus qu'une.
+- **Une page Notion existante n'est plus jamais renvoyée toute seule.** Après une
+  retranscription, le badge NOTION reste en attente ; « ↺ Re-push Notion » crée la nouvelle page.
+- Un double clic, ou un clic pendant l'envoi automatique, ne crée plus deux pages.
+- Relancer un enregistrement en cours de traitement ne l'efface plus.
+- Un enregistrement transcrit mais pas encore envoyé quand MeetNote s'est arrêté est envoyé
+  au redémarrage, sans nouvelle transcription. Si l'arrêt a eu lieu pendant l'envoi, MeetNote
+  le signale au lieu de renvoyer, car la page existe peut-être déjà.
+- La file de traitement ne s'arrête plus quand la mise à jour de l'icône échoue.
+
 ## [3.6.2] — 2026-11-18
 
 ### Correctifs — suppression automatique

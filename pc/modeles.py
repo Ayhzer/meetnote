@@ -144,10 +144,10 @@ def modele_a_enregistrer(enregistre, ram_gio: float, deja_present: str | None = 
     return modele_par_defaut(ram_gio)
 
 
-def transcription_requise(statut_transcript: str, transcript: str,
-                          wav_path: str) -> bool:
-    """Faux pour un job « transcript seul » (texte deja la, pas d'audio)."""
-    return not (statut_transcript == "done" and bool(transcript) and not wav_path)
+def transcription_requise(statut_transcript: str, transcript: str) -> bool:
+    """Faux si le texte est deja la : seuls restent le coffre et Notion. Une
+    retranscription repasse d'abord le job a `queued`."""
+    return not (statut_transcript == "done" and bool(transcript))
 
 
 def decision_job(transcription_requise_: bool, modele_disponible: bool) -> str:
@@ -155,12 +155,6 @@ def decision_job(transcription_requise_: bool, modele_disponible: bool) -> str:
     if transcription_requise_ and not modele_disponible:
         return ATTENTE_MODELE
     return PRET
-
-
-def sans_job(jobs, job_id) -> list:
-    """Copie de `jobs` sans le job d'identifiant `job_id` (relance : une seule source
-    de verite, le job ne reste pas dans la liste d'attente du modele)."""
-    return [j for j in jobs if j.id != job_id]
 
 
 def jobs_a_conserver(attente, file) -> list:

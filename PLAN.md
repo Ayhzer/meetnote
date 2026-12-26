@@ -25,6 +25,11 @@ T002 et T003 les remettent au vert ; à partir de T004, toute tâche les laisse 
 - [x] T006 — Inscrire la version dans les propriétés de `MeetNote.exe` et dans le nom du dossier livré · fichiers : `pc/build_spec.py` (génère la ressource de version PyInstaller depuis `pc/version.py`, sortie `dist\MeetNote-<version>\`), `pc/test_build_spec.py` · fini quand : un test vérifie le contenu de la ressource générée ; recette manuelle : clic droit sur l'exe → Propriétés → Détails affiche 3.3.0, comme la fenêtre « À propos »
 
 ## Décidé en autonomie
+- 26/12/2026 — T080 : le coffre est écrit avant Notion (écriture locale rapide, moins exposée à un plantage) et quelle que soit la sortie choisie, « fichier » compris.
+- 26/12/2026 — T080 : un job déjà déposé n'est jamais redéposé seul ; « ↺ Coffre » ne recrée la note que si elle n'est plus dans aucun dossier où la routine la range.
+- 26/12/2026 — T079 : réunion sans titre → `titre: ""` et nom `sans-titre` ; durée jamais mesurée (import) → `duree_min` vide, selon « une valeur inconnue reste vide ».
+- 26/12/2026 — T077 : après une retranscription, un job qui a déjà sa page reste « en attente » côté Notion et n'est pas purgé tant que « ↺ Re-push Notion » n'a pas été cliqué.
+- 26/12/2026 — T077 : un envoi Notion coupé par un arrêt passe en erreur au redémarrage, sans reprise : la page existe peut-être.
 - 17/11/2026 — T065 : `corbeille.envoyer_a_la_corbeille` rend `None` (succès) ou un motif texte ; l'orchestration vit dans `pc/passe_conservation.py` (dépendances injectées : liste des fichiers, suppression, historique, journal) et le tray ne fait que la brancher (`_executer_passe_conservation`, verrou non bloquant, thread daemon).
 - 17/11/2026 — T065 : la passe « après chaque job » est lancée dans le `finally` de `_worker_loop` (couvre toutes les sorties de `_process_job`, y compris une exception) ; périodicité `_CONSERVATION_PERIODE_H = 6` ; `ids_occupes` inclut aussi le job dont l'audio est en lecture dans l'historique.
 - 17/11/2026 — T065 : un audio ou un `.txt` déjà absent du disque n'est pas un échec — le job est marqué (`audio_supprime_le`) ou purgé quand même, sinon chaque passe le retenterait ; un `.txt` dont l'envoi à la Corbeille échoue laisse l'historique intact (retentée à la passe suivante).
@@ -110,6 +115,10 @@ T002 et T003 les remettent au vert ; à partir de T004, toute tâche les laisse 
 - 18/11/2026 — T074 : Edge imprime avec un profil temporaire (`--user-data-dir`), sinon un Edge déjà ouvert absorbe l'appel ; images relatives par `<base href="file:///…">` ; délai `DELAI_MAX_EDGE_S` = 90 s ; tout échec devient une alerte « ATTENTION : » du bilan, jamais un échec du build ; `build_spec_slim.py` non branché (`slim=True` prêt).
 
 ## Découvert en route
+- 26/12/2026 — **perte de fichier** : importer un audio efface l'original. `_process_job` supprime `wav_tmp` dès qu'il diffère de l'archive, même hors de `Documents\MeetNote\tmp`. À limiter à `TEMP_DIR`. Cause probable de l'audio manquant de `20261209_192737`, réimporté le 09/12 à 19 h 28.
+- 26/12/2026 — redémarrages intempestifs : `crash-natif.log` montre 55 `0x800706be` et 1 `access violation`. Piste : appels Tk et pystray depuis le worker (`_root.after`, icône). Les mises à jour simultanées de l'icône lèvent `WinError 1402` ; elles sont sérialisées depuis T077. À diagnostiquer à part.
+- 26/12/2026 — un import audio ou texte prend l'heure de l'import comme début de réunion ; le nom et l'en-tête de la note du coffre en héritent.
+- 26/12/2026 — un transcript Teams ajouté après coup (bouton « 📋 Teams ») n'est pas reporté dans la note déjà déposée.
 - 27/10/2026 — recette T039 : l'archivage Opus (`subprocess.run(..., timeout=300)`, `meetnote-tray.py` ~l. 926) expire sur un enregistrement de 9 h 21 (`rec_20261022_110330.wav`, 1 Go) : l'archive laissée dans `audio` est tronquée à 7 h 49 sans être signalée (journal en INFO), le job passe « done » et le WAV complet reste dans `tmp`, seule copie intègre. Délai à proportionner à la durée, et archive partielle à retirer en cas d'échec. → Corrigé le 27/10 (`pc/conversion_audio.py`).
 - 25/10/2026 — T022 : `pc/journal_app.py` est configuré à l'import, avant que `_acquire_single_instance()` ne tue l'instance précédente : quelques secondes durant, deux processus tiennent `crash.log` ; sans perte ni plantage (absorbé par `RotationTolerante`), non corrigé.
 - En mode figé, `_get_startup_cmd()` (`pc/meetnote-tray.py:4257`) ne passe pas par le watchdog : à traiter en L4.
@@ -377,6 +386,41 @@ T076).
 - [x] T074 — Produire la version PDF du guide à chaque build · fichiers : `pc/guide_pdf.py` (nouveau), `pc/test_guide_pdf.py` (nouveau), `pc/build_spec.py` · fini quand : une fonction pure convertit le sous-ensemble Markdown du guide (titres, paragraphes, listes, gras, images, liens) en HTML autonome, sans nouvelle dépendance ; le PDF est imprimé par Edge en mode headless (`--print-to-pdf`, exécutable trouvé par le registre ou les chemins standard, jamais un chemin en dur) ; `build_spec.py` dépose `MeetNote-<version>-guide.pdf` dans `pc\dist` à côté de l'installeur, et un Edge absent ou en échec donne un avertissement sans faire échouer le build ; la conversion est testée (titres, listes, image, échappement HTML)
 - [ ] T075 🔒 — Prendre les captures d'écran du guide · fichiers : `docs/captures/*.png` (recette humaine) · fini quand : chaque emplacement d'image de `GUIDE-INSTALLATION.md` a sa capture (alerte SmartScreen, page d'intégration Notion, étapes de l'assistant, exclusions), sans donnée personnelle visible (nom, adresse, objet de réunion réel, jeton), et le PDF régénéré les affiche
 - [ ] T076 🔒 — Valider la formulation « données de santé » et faire la recette du lot · fichiers : aucun (recette humaine) · fini quand : l'utilisateur a validé ou corrigé la phrase d'avertissement « données de santé » du guide (question n° 4) ; un tiers, avec le seul PDF du guide et l'installeur, installe MeetNote, connecte Notion et enregistre une réunion de test sans aide
+
+## L8 — Une réunion, une seule page dans Notion
+
+### Recette utilisateur du lot
+Je relance MeetNote pendant qu'il transcrit : chaque réunion n'a qu'une page dans Notion.
+
+### Portes de qualité
+| # | Commande | Répertoire | Exigence |
+|---|---|---|---|
+| 1 | `ruff check .` | racine | 0 erreur |
+| 2 | `python -m unittest discover -s pc -p "test_*.py"` | racine | vert |
+
+Interpréteur : `py -3.12` (le `python` du PATH n'a pas les dépendances de l'application).
+
+### Tâches
+- [x] T077 — Reproduire puis supprimer la double reprise au démarrage · fichiers : `pc/meetnote-tray.py`, `pc/modeles.py`, `pc/banc_tray.py` (nouveau), `pc/test_reprise_jobs.py` (nouveau) · fini quand : 2 jobs orphelins hors batterie donnent 1 transcription et 1 envoi chacun ; `_remettre_en_file` refuse un job en file, en attente de modèle ou en cours sans le modifier ; jamais d'envoi automatique si `notion_url` existe
+- [ ] T078 🔒 — Recette sur le poste · fichiers : aucun (recette humaine) · fini quand : après construction et installation de la 3.7.0, un redémarrage avec deux enregistrements en attente donne une seule page par réunion
+
+## L9 — Chaque réunion a aussi son fichier dans le coffre
+
+### Recette utilisateur du lot
+Après une réunion, je trouve sa transcription dans Notion et dans `00_A-traiter/` du coffre.
+
+### Portes de qualité
+| # | Commande | Répertoire | Exigence |
+|---|---|---|---|
+| 1 | `ruff check .` | racine | 0 erreur |
+| 2 | `python -m unittest discover -s pc -p "test_*.py"` | racine | vert |
+
+Interpréteur : `py -3.12` (le `python` du PATH n'a pas les dépendances de l'application).
+
+### Tâches
+- [x] T079 — Écrire la note du coffre · fichiers : `pc/coffre.py` (nouveau), `pc/test_coffre.py` (nouveau) · fini quand : nom, en-tête et corps suivent le `CLAUDE.md` du coffre ; aucun écrasement ; un coffre absent lève sans rien créer
+- [x] T080 — Ajouter l'étape `status_coffre`, le réglage et le bouton · fichiers : `pc/meetnote-tray.py`, `pc/history.py`, `pc/user_config.py`, `pc/build_spec.py`, `pc/build_spec_slim.py`, `pc/test_etape_coffre.py` (nouveau), `pc/test_passe_conservation.py` · fini quand : le coffre et Notion échouent indépendamment ; la conservation ne touche jamais au coffre (testé)
+- [ ] T081 🔒 — Recette du pilote, deux semaines · fichiers : aucun (recette humaine) · fini quand : chaque réunion enregistrée sur le PC a son fichier dans le coffre et son compte rendu
 
 ## Bloqué
 _(ce qui attend une réponse sur l'un des quatre cas autorisés)_

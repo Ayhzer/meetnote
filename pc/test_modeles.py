@@ -1112,12 +1112,11 @@ class TestLibelleProgression(unittest.TestCase):
 
 class TestDecisionJob(unittest.TestCase):
     def test_transcription_requise(self):
-        self.assertTrue(modeles.transcription_requise("queued", "", "a.wav"))
-        self.assertTrue(modeles.transcription_requise("error", "", "a.wav"))
-        # relance avec transcript deja la mais audio present : on retranscrit
-        self.assertTrue(modeles.transcription_requise("done", "texte", "a.wav"))
-        # transcript seul : pas de Whisper
-        self.assertFalse(modeles.transcription_requise("done", "texte", ""))
+        self.assertTrue(modeles.transcription_requise("queued", ""))
+        self.assertTrue(modeles.transcription_requise("error", ""))
+        self.assertTrue(modeles.transcription_requise("done", ""))
+        # texte deja la (avec ou sans audio) : pas de Whisper
+        self.assertFalse(modeles.transcription_requise("done", "texte"))
 
     def test_pret_ou_attente(self):
         self.assertEqual(modeles.decision_job(True, True), modeles.PRET)
@@ -1160,31 +1159,15 @@ class FauxJob:
 class TestAttenteModele(unittest.TestCase):
     """M1 : une seule source de verite entre liste d'attente et file de traitement."""
 
-    def test_sans_job_retire_par_identifiant(self):
-        a, b = FauxJob("a"), FauxJob("b")
-        self.assertEqual(modeles.sans_job([a, b, FauxJob("a")], "a"), [b])
-
-    def test_relance_pendant_l_attente_un_seul_traitement(self):
-        attente, file = [FauxJob("a")], []
-        # relance (bouton, « tout transcrire », demarrage) : retire de l'attente puis file
+    def test_doublon_d_attente_un_seul_traitement(self):
         job = FauxJob("a")
-        attente = modeles.sans_job(attente, job.id)
-        file.append(job)
-        # le worker le reprend, `_job_attend_modele` le remet en attente (modele absent)
-        file.clear()
-        attente.append(job)
-        attente.append(job)  # meme job ajoute deux fois : doublon d'attente
-        liberes = modeles.jobs_a_liberer(attente, file, lambda nom: True)
+        attente = [job, job]  # meme job ajoute deux fois
+        liberes = modeles.jobs_a_liberer(attente, [], lambda nom: True)
         self.assertEqual([j.id for j in liberes], ["a"])  # un seul traitement
 
-    def test_job_relance_modele_complet_pas_retraite_a_la_liberation(self):
+    def test_job_deja_en_file_pas_retraite_a_la_liberation(self):
         job = FauxJob("a")
-        attente = [job]
-        attente = modeles.sans_job(attente, job.id)  # relance : retire
-        file = [job]  # transcrit tout de suite
-        self.assertEqual(modeles.jobs_a_liberer(attente, file, lambda n: True), [])
-        # meme si la relance avait oublie de le retirer, la file l'emporte
-        self.assertEqual(modeles.jobs_a_liberer([job], file, lambda n: True), [])
+        self.assertEqual(modeles.jobs_a_liberer([job], [job], lambda n: True), [])
 
     def test_job_plus_en_attente_est_ecarte(self):
         for statut in ("running", "done", "error"):
