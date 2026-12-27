@@ -1,5 +1,13 @@
 # MeetNote PC — Changelog
 
+## [3.7.1] — 2026-12-27
+
+### Correctif — perte de fichier à l'import audio
+- **Importer un fichier audio n'efface plus l'original**, où qu'il soit rangé, même si la
+  transcription échoue. MeetNote travaille sur sa propre copie, dans `Documents\MeetNote\audio`.
+- Retranscrire une réunion renommée garde son archive audio telle quelle, au lieu de la
+  réencoder sous le nouveau nom.
+
 ## [3.7.0] — 2026-12-26
 
 ### Dépôt des transcriptions dans un coffre de notes

@@ -25,6 +25,7 @@ T002 et T003 les remettent au vert ; à partir de T004, toute tâche les laisse 
 - [x] T006 — Inscrire la version dans les propriétés de `MeetNote.exe` et dans le nom du dossier livré · fichiers : `pc/build_spec.py` (génère la ressource de version PyInstaller depuis `pc/version.py`, sortie `dist\MeetNote-<version>\`), `pc/test_build_spec.py` · fini quand : un test vérifie le contenu de la ressource générée ; recette manuelle : clic droit sur l'exe → Propriétés → Détails affiche 3.3.0, comme la fenêtre « À propos »
 
 ## Décidé en autonomie
+- 27/12/2026 — 3.7.1 : seul un enregistrement de MeetNote situé dans `TEMP_DIR` est supprimé après archivage ; un fichier importé jamais, même pris dans `tmp`. Une archive renommée n'est plus réencodée : la seconde copie, au même horodatage, n'aurait jamais été purgée.
 - 27/12/2026 — L9, décisions **de l'utilisateur** : (A) aucun tri RH/santé dans MeetNote, tout va dans `00_A-traiter/` et la routine trie au titre ; (B) `participants` reste à `[]` ; (C) pas de lien Notion dans la note ; (D) les enregistrements mobiles sont exclus du critère du pilote (T081).
 - 27/12/2026 — décision **de l'utilisateur** : `feat/L8-L9-doublons-coffre` n'est pas fusionnée dans `main` avant son contrôle de la première vraie réunion passée par la 3.7.0.
 - 26/12/2026 — T080 : le coffre est écrit avant Notion (écriture locale rapide, moins exposée à un plantage) et quelle que soit la sortie choisie, « fichier » compris.
@@ -117,7 +118,9 @@ T002 et T003 les remettent au vert ; à partir de T004, toute tâche les laisse 
 - 18/11/2026 — T074 : Edge imprime avec un profil temporaire (`--user-data-dir`), sinon un Edge déjà ouvert absorbe l'appel ; images relatives par `<base href="file:///…">` ; délai `DELAI_MAX_EDGE_S` = 90 s ; tout échec devient une alerte « ATTENTION : » du bilan, jamais un échec du build ; `build_spec_slim.py` non branché (`slim=True` prêt).
 
 ## Découvert en route
-- 26/12/2026 — **perte de fichier** : importer un audio efface l'original. `_process_job` supprime `wav_tmp` dès qu'il diffère de l'archive, même hors de `Documents\MeetNote\tmp`. À limiter à `TEMP_DIR`. Cause probable de l'audio manquant de `20261209_192737`, réimporté le 09/12 à 19 h 28.
+- 26/12/2026 — **perte de fichier** : importer un audio efface l'original. `_process_job` supprime `wav_tmp` dès qu'il diffère de l'archive, même hors de `Documents\MeetNote\tmp`. À limiter à `TEMP_DIR`. Cause probable de l'audio manquant de `20261209_192737`, réimporté le 09/12 à 19 h 28. → Corrigé le 27/12 en 3.7.1 (`pc/test_import_audio.py`).
+- 27/12/2026 — « arrêter sans transcrire » (`_archive_only`) archive l'audio mais ne retire jamais le `rec_*.wav` de `tmp` : l'enregistrement brut y reste jusqu'à la passe de conservation (30 j). À supprimer une fois l'archive faite.
+- 27/12/2026 — si l'archivage d'un WAV importé de plus de 10 min échoue, `_split_wav_for_transcription` écrit ses segments `<nom>_segNNN.wav` à côté de l'original puis les supprime : un fichier de l'utilisateur portant déjà ce nom serait perdu. À écrire dans `TEMP_DIR`.
 - 26/12/2026 — redémarrages intempestifs : `crash-natif.log` montre 55 `0x800706be` et 1 `access violation`. Piste : appels Tk et pystray depuis le worker (`_root.after`, icône). Les mises à jour simultanées de l'icône lèvent `WinError 1402` ; elles sont sérialisées depuis T077. À diagnostiquer à part.
 - 26/12/2026 — un import audio ou texte prend l'heure de l'import comme début de réunion ; le nom et l'en-tête de la note du coffre en héritent.
 - 26/12/2026 — un transcript Teams ajouté après coup (bouton « 📋 Teams ») n'est pas reporté dans la note déjà déposée.

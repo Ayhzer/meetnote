@@ -82,7 +82,7 @@ Accessible via la sidebar (History). Affiche des cartes avec :
 - **Bouton "🗑 Supprimer"** : supprime en masse tous les jobs terminés (transcription faite, et Notion comme coffre faits ou sans objet)
 - Retranscrire un enregistrement qui a déjà sa page Notion ne la renvoie pas : le badge NOTION reste en attente jusqu'à **↺ Re-push Notion**, qui crée une nouvelle page. La transcription n'est pas purgée d'ici là
 - **Bouton "📝 Transcrire tout"** : met en queue tous les jobs en attente ou en erreur
-- Bouton Import audio (supporte wav, mp3, opus, ogg, m4a, flac, webm, mp4)
+- Bouton Import audio (supporte wav, mp3, opus, ogg, m4a, flac, webm, mp4) : le fichier d'origine n'est jamais modifié ni supprimé, MeetNote en archive une copie
 
 #### Paramètres
 

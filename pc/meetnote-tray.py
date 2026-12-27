@@ -72,6 +72,7 @@ import notes_reunion
 import passe_conservation
 import perf_profile
 import recuperation_enregistrements as recup_mod
+import retention
 import source_agenda
 import teams_roster
 import user_config
@@ -963,14 +964,12 @@ def _archive_audio(wav_path: str, start_time: datetime.datetime,
             basename = f"meetnote_{ts}_{safe}"
         else:
             basename = f"meetnote_{ts}"
-        # Déjà archivé (relance depuis l'historique, reprise après crash) : la
-        # source EST la destination. ffmpeg refuse d'éditer un fichier en place,
-        # et le repli recopierait l'opus sous une extension .wav trompeuse.
-        deja = os.path.abspath(wav_path)
-        for ext in (".opus", ".wav"):
-            if deja == os.path.abspath(os.path.join(config.AUDIO_ARCHIVE_DIR,
-                                                    basename + ext)):
-                return wav_path
+        # Déjà l'archive de cette réunion (relance depuis l'historique, reprise après
+        # crash), même renommée depuis : ffmpeg refuse d'éditer un fichier en place, et
+        # une seconde copie au même horodatage ne serait jamais purgée.
+        if (retention.est_sous_dossier(wav_path, config.AUDIO_ARCHIVE_DIR)
+                and os.path.basename(wav_path).startswith(f"meetnote_{ts}")):
+            return wav_path
         ffmpeg = _find_ffmpeg()
         if ffmpeg:
             dest = os.path.join(config.AUDIO_ARCHIVE_DIR, f"{basename}.opus")
@@ -1643,6 +1642,13 @@ def _historiser_coffre(job: _Job):
 
 
 # ─── Traitement complet d'un job ─────────────────────────────────────────────
+def _est_wav_temporaire(job: _Job, chemin: str) -> bool:
+    """Vrai pour un enregistrement de MeetNote dans `tmp`, supprimable une fois archivé.
+    Un fichier importé appartient à l'utilisateur : jamais, même choisi dans `tmp`."""
+    return (not job.id.endswith(_SUFFIXE_IMPORT)
+            and retention.est_sous_dossier(chemin, config.TEMP_DIR))
+
+
 def _process_job(job: _Job):
     """Séquence : archive audio → transcription → sauvegarde txt → coffre → Notion."""
 
@@ -1667,12 +1673,12 @@ def _process_job(job: _Job):
             _root.after(3000, lambda: _set_progress(0))
         return
 
-    wav_tmp = job.wav_path  # chemin WAV temporaire avant archivage
+    wav_source = job.wav_path  # avant archivage : WAV de tmp, archive ou fichier importé
 
     try:
         # 1. Archive audio locale
         _set_status("Archivage audio…")
-        archived = _archive_audio(wav_tmp, job.start_time, job.meeting_name)
+        archived = _archive_audio(wav_source, job.start_time, job.meeting_name)
         if archived:
             job.wav_path = archived  # pointer vers l'archive définitive
         hist_mod.update(job)
@@ -1700,13 +1706,14 @@ def _process_job(job: _Job):
                 _do_step_notion(job)
 
     finally:
-        # Supprimer le WAV temporaire (sauf si c'est déjà l'archive)
-        if wav_tmp != job.wav_path and os.path.isfile(wav_tmp):
-            try: os.remove(wav_tmp)
+        # Supprimer le WAV temporaire une fois archivé, et lui seul
+        if (wav_source != job.wav_path and _est_wav_temporaire(job, wav_source)
+                and os.path.isfile(wav_source)):
+            try: os.remove(wav_source)
             except OSError: pass
-        elif job.status_transcript == "error" and os.path.isfile(wav_tmp):
+        elif job.status_transcript == "error" and os.path.isfile(wav_source):
             # En cas d'erreur : conserver le WAV pour diagnostic
-            _log_error(f"[{job.id}] Fichier audio conservé : {wav_tmp}")
+            _log_error(f"[{job.id}] Fichier audio conservé : {wav_source}")
 
     _refresh_ui()
     if _root:
@@ -4548,6 +4555,9 @@ def _build_window():
     return _root
 
 
+_SUFFIXE_IMPORT = "_imp"  # fin d'identifiant d'un job né d'un fichier de l'utilisateur
+
+
 def _import_audio_file():
     """Ouvre un sélecteur de fichier audio et crée un job de transcription."""
     from tkinter import filedialog
@@ -4570,7 +4580,7 @@ def _import_audio_file():
     name   = os.path.splitext(os.path.basename(path))[0]
 
     job = _Job(
-        id=now.strftime("%Y%m%d_%H%M%S") + "_imp",
+        id=now.strftime("%Y%m%d_%H%M%S") + _SUFFIXE_IMPORT,
         wav_path=path,
         start_time=now,
         duration_min=0,
