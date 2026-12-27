@@ -25,6 +25,8 @@ T002 et T003 les remettent au vert ; à partir de T004, toute tâche les laisse 
 - [x] T006 — Inscrire la version dans les propriétés de `MeetNote.exe` et dans le nom du dossier livré · fichiers : `pc/build_spec.py` (génère la ressource de version PyInstaller depuis `pc/version.py`, sortie `dist\MeetNote-<version>\`), `pc/test_build_spec.py` · fini quand : un test vérifie le contenu de la ressource générée ; recette manuelle : clic droit sur l'exe → Propriétés → Détails affiche 3.3.0, comme la fenêtre « À propos »
 
 ## Décidé en autonomie
+- 27/12/2026 — L9, décisions **de l'utilisateur** : (A) aucun tri RH/santé dans MeetNote, tout va dans `00_A-traiter/` et la routine trie au titre ; (B) `participants` reste à `[]` ; (C) pas de lien Notion dans la note ; (D) les enregistrements mobiles sont exclus du critère du pilote (T081).
+- 27/12/2026 — décision **de l'utilisateur** : `feat/L8-L9-doublons-coffre` n'est pas fusionnée dans `main` avant son contrôle de la première vraie réunion passée par la 3.7.0.
 - 26/12/2026 — T080 : le coffre est écrit avant Notion (écriture locale rapide, moins exposée à un plantage) et quelle que soit la sortie choisie, « fichier » compris.
 - 26/12/2026 — T080 : un job déjà déposé n'est jamais redéposé seul ; « ↺ Coffre » ne recrée la note que si elle n'est plus dans aucun dossier où la routine la range.
 - 26/12/2026 — T079 : réunion sans titre → `titre: ""` et nom `sans-titre` ; durée jamais mesurée (import) → `duree_min` vide, selon « une valeur inconnue reste vide ».
